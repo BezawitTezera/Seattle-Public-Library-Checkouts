@@ -1,0 +1,629 @@
+---
+title: "Seattle Public Library Usage and Population Growth in Seattle"
+author: "Bezawit Tezera and Joseph Thomas Untalan"
+date: today
+format:
+  dashboard:
+    embed-resources: true
+    theme: cosmo
+    scrolling: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Overview
+
+## Row {height=40%}
+
+### Project Overview {width=60%}
+
+Public libraries provide communities with access to information, educational resources, technology, and opportunities for learning. As cities grow and people's needs change, libraries may experience changes in how their resources are used. Understanding these changes can help us better understand the role public libraries play in their communities.
+
+Seattle Public Library offers both physical and digital resources. Digital resources allow people to access materials without physically visiting a library, while physical resources continue to provide opportunities for borrowing books and other materials. We are interested in whether library checkout activity has changed over time and whether these changes appear alongside changes in Seattle's population.
+
+We combine checkout data from Seattle Public Library with population estimates from the Washington State Office of Financial Management. This lets us explore library checkouts alongside population change, rather than examining checkout totals by themselves. This is an interesting and important question because libraries are community resources, and understanding their usage may help inform discussions about services, accessibility, and resource allocation.
+
+### Big Picture Questions {width=40%}
+
+Our dashboard is organized around three questions:
+
+- **How have total Seattle Public Library checkouts changed over time?**
+- **How have physical and digital checkouts changed differently?**
+- **How does library checkout activity compare with Seattle's population growth?**
+
+## Row {height=25%}
+
+### Why Libraries Matter {width=50%}
+
+Libraries support more than lending books. They can provide access to information, education, technology, and other public resources. Because many of these services never show up as a checkout, it is worth asking carefully what checkout data can and cannot tell us about a library's role in a city.
+
+Background resource (unrelated to our datasets): [Libraries Transform - American Library Association](https://www.ala.org/advocacy/libraries-transform)
+
+### Seattle Public Library {width=50%}
+
+```{r}
+#| echo: false
+#| fig-alt: "Photo of a Seattle Public Library building."
+
+knitr::include_graphics("library.jpg")
+```
+
+A photo of a Seattle Public Library branch appears here. We include it so the landing page is not only text.
+
+## Row {height=35%}
+
+### Library Checkout Dataset {width=35%}
+
+Our first dataset comes from the City of Seattle's Open Data Portal and contains checkout records from Seattle Public Library, including physical and digital materials.
+
+Dataset: [Checkouts by Title](https://data.seattle.gov/Community-and-Culture/Checkouts-by-Title/tmmm-ytt6)
+
+The dataset includes checkout year, usage class, title, and checkout counts. For this project, we use yearly checkout totals by usage class instead of individual title records. It directly records library checkouts, but it cannot tell us why a person checked out an item, whether the same person checked out multiple items, or whether people used library services without checking out materials.
+
+### Population Dataset {width=35%}
+
+Our second dataset comes from the Washington State Office of Financial Management (OFM), which publishes population estimates for Washington jurisdictions.
+
+Dataset: [Washington State Population Estimates](https://data.wa.gov/api/views/2hia-rqet/rows.csv?accessType=DOWNLOAD)
+
+We select Seattle records using `JURISDICTION == "Seattle"` and `FILTER == 4`, which is the city-level record code in this file. We reshape the data so each row contains one year and one population estimate. Population estimates give useful context for the checkout totals, but they do not measure library participation.
+
+### Ethical Questions and Limitations {width=30%}
+
+Checkout totals do not capture every library visit or service use, and they do not identify unique people, so we avoid interpreting them as the number or percentage of Seattle residents who use the library. Population values are estimates, not exact counts. The data are aggregated and contain no information about individual patrons, which limits privacy risk, but aggregation also hides differences between neighborhoods and groups. We should be careful not to treat low checkout numbers as low need, since people who rely on libraries for computers, study space, or programs may not check anything out.
+
+# Data Preparation
+
+## Row {height=35%}
+
+### Load Packages and Library Data {width=50%}
+
+We use `tidyverse` to load, transform, summarize, join, and visualize our data. The Seattle API query groups checkout records by year and usage class so that we can work with yearly totals instead of individual titles. We do this because downloading every title-level record would be far larger than we need for a yearly comparison.
+
+```{r}
+library(tidyverse)
+
+seattle_library_url <- "https://data.seattle.gov/resource/tmmm-ytt6.csv?$select=usageclass,checkoutyear,sum(checkouts)%20as%20total_checkouts&$group=usageclass,checkoutyear"
+
+library_df <- read_csv(seattle_library_url)
+
+glimpse(library_df)
+nrow(library_df)
+```
+
+### Load and Reshape Population Data {width=50%}
+
+The population file has a separate column for each year. We use `filter()` to keep only Seattle's city-level record and `pivot_longer()` to turn the year columns into one year column and one population column. We need this shape because the checkout data has one row per year, so a join by year only works if the population data does too. We use `mutate()` and `select()` to convert the year to a number and drop unneeded columns.
+
+We used `str_remove()` to remove "POP" prefix from our population columns.
+[str_remove](https://stringr.tidyverse.org/reference/str_remove.html)
+
+```{r}
+population_url <- "https://data.wa.gov/api/views/2hia-rqet/rows.csv?accessType=DOWNLOAD"
+
+population_df <- read_csv(population_url)
+
+seattle_population <- population_df |>
+  filter(JURISDICTION == "Seattle", FILTER == 4) |>
+  pivot_longer(
+    cols = starts_with("POP_"),
+    names_to = "year",
+    values_to = "population"
+  ) |>
+  mutate(year = as.numeric(str_remove(year, "POP_"))) |>
+  select(year, population)
+
+glimpse(seattle_population)
+nrow(seattle_population)
+```
+
+## Row {height=35%}
+
+### Check Missing Values in Library Data {width=50%}
+
+**Intermediate tool: missing data handling.** We first count missing values so we know whether handling is needed. We then change missing checkout counts to zero, because a missing count cannot add to a total, and we relabel missing usage categories as `Unknown` so those records stay in the totals. An alternative without this tool is to drop every row with a missing value, but that would silently remove checkouts and make the yearly totals too low. Rows with a missing year cannot be used in a year-based analysis, so we exclude only those.
+
+```{r}
+library_df |>
+  summarize(
+    missing_usageclass = sum(is.na(usageclass)),
+    missing_checkoutyear = sum(is.na(checkoutyear)),
+    missing_checkouts = sum(is.na(total_checkouts))
+  )
+```
+
+
+### Check and Clean Population Data {width=50%}
+
+ We checked the library dataset for missing checkout categories, years, and checkout counts before analyzing it. This helped us confirm whether any records needed cleaning. Since we found no missing values in these columns, we did not need to replace values or remove rows. Checking this first helped us avoid making unnecessary changes to the data.
+
+```{r}
+seattle_population |>
+  summarize(
+    missing_year = sum(is.na(year)),
+    missing_population = sum(is.na(population))
+  )
+```
+
+```{r}
+population_fallback <- median(seattle_population$population, na.rm = TRUE)
+
+seattle_population_clean <- seattle_population |>
+  mutate(population = replace_na(population, population_fallback)) |>
+  filter(!is.na(year))
+```
+[replace_na()](https://tidyr.tidyverse.org/reference/replace_na.html)
+
+## Row {height=30%}
+
+### Join the Datasets
+
+We join the library data with the population data by year. We use a left join so every checkout row is kept even if a year has no matching population estimate, and then we count how many rows ended up without a population so we know whether any years need to be treated carefully. The joined dataset is the basis for all three questions.
+
+```{r}
+seattle_public_library_and_population <- left_join(
+  library_df,
+  seattle_population_clean,
+  join_by(checkoutyear == year)
+)
+```
+
+```{r}
+seattle_public_library_and_population |>
+  summarize(
+    rows_after_join = n(),
+    missing_population_after_join = sum(is.na(population))
+  )
+```
+
+# Question 1
+
+## Row {height=40%}
+
+### How Have Total Checkouts Changed? {width=55%}
+
+
+We combine physical and digital checkouts to examine overall library checkout activity. We exclude 2026 because it is an incomplete year, which would make its total unfair to compare with full years. We use `group_by()` and `summarize()` to get one row per year, and `mutate`-style per-capita math inside `summarize()` so we can reuse the same table for Question 3.
+We used `first()` because as a result of two checkout types, our datasets would have two separate rows for physical and digital checkout types. We only want to condense it to one.
+
+```{r}
+yearly_summary <- seattle_public_library_and_population |>
+  filter(checkoutyear < 2026) |>
+  group_by(checkoutyear) |>
+  summarize(
+    total_checkouts = sum(total_checkouts, na.rm = TRUE),
+    population = first(population),
+    checkout_per_capita = total_checkouts / population
+  )
+```
+
+A line graph is the best choice here because the x-axis is time, so it shows the overall pattern, including increases, decreases, and periods of change.
+
+```{r}
+#| fig-alt: "Line graph of total Seattle Public Library checkouts by year."
+ggplot(yearly_summary, aes(x = checkoutyear, y = total_checkouts)) +
+  geom_line(color = "steelblue", linewidth = 1) +
+  geom_point(color = "darkblue") +
+  scale_y_continuous(labels = scales::label_comma()) +
+  labs(
+    title = "Seattle Public Library Checkouts Over Time",
+    x = "Year",
+    y = "Total Checkouts"
+  ) +
+  theme_minimal()
+```
+
+scale_y_continuous() customizes the Y-axis, while scales::label_comma() formats large numbers with commas to make them easier to read.
+Source: [scales R Package Documentation](https://scales.r-lib.org/)
+
+### Highest and Lowest Checkout Years {width=45%}
+
+We use `arrange()` to order yearly totals from highest to lowest and `slice()` to keep the five largest values. This identifies the years with unusually high activity so we can compare them with the line graph.
+
+```{r}
+yearly_summary |>
+  arrange(desc(total_checkouts)) |>
+  slice(1:5)
+```
+
+We do the same in the other direction to find the five lowest years, so we can compare periods of low activity with the peak years.
+
+```{r}
+yearly_summary |>
+  arrange(total_checkouts) |>
+  slice(1:5)
+```
+
+## Row {height=25%}
+
+### Interpretation
+
+We pull the first, last, highest, and lowest years out of the table with `slice_min()` and `slice_max()` so the numbers in our written interpretation always match the results above.
+
+[slice_min and slice_max](https://dplyr.tidyverse.org/reference/slice.html)
+
+```{r}
+first_year <- yearly_summary |> slice_min(checkoutyear, n = 1)
+last_year <- yearly_summary |> slice_max(checkoutyear, n = 1)
+peak_year <- yearly_summary |> slice_max(total_checkouts, n = 1)
+low_year <- yearly_summary |> slice_min(total_checkouts, n = 1)
+
+pct_change_total <- round(
+  100 * (last_year$total_checkouts - first_year$total_checkouts) /
+    first_year$total_checkouts, 1
+)
+```
+
+Total recorded checkouts were about `r format(first_year$total_checkouts, big.mark = ",")` in `r first_year$checkoutyear` and about `r format(last_year$total_checkouts, big.mark = ",")` in `r last_year$checkoutyear`, which is a `r abs(pct_change_total)`% `r ifelse(pct_change_total >= 0, "increase", "decrease")` across the full period. The highest year was `r peak_year$checkoutyear` (`r format(peak_year$total_checkouts, big.mark = ",")` checkouts) and the lowest was `r low_year$checkoutyear` (`r format(low_year$total_checkouts, big.mark = ",")`). These results describe recorded checkouts, not all library use. The pattern may be influenced by digital services, resource availability, library policies, building closures, community needs, or other factors, and these data cannot tell us which.
+
+# Question 2
+
+## Row {height=40%}
+
+### How Have Physical and Digital Checkouts Changed? {width=50%}
+
+We separate physical and digital checkout totals to see whether the categories followed similar trends. We group by both year and usage class so each category gets its own yearly total.
+
+```{r}
+usage_summary <- seattle_public_library_and_population |>
+  filter(checkoutyear < 2026) |>
+  group_by(checkoutyear, usageclass) |>
+  summarize(
+    total_checkouts = sum(total_checkouts, na.rm = TRUE),
+    population = first(population),
+    checkout_per_capita = total_checkouts / population,
+    .groups = "drop"
+  )
+```
+
+A line graph makes it easier to compare the direction of change across years, and color distinguishes the two usage classes.
+
+```{r}
+#| fig-alt: "Line graph of physical and digital checkouts by year, one colored line per usage class."
+ggplot(usage_summary,
+       aes(x = checkoutyear, y = total_checkouts, color = usageclass)) +
+  geom_line(linewidth = 1) +
+  geom_point() +
+  scale_y_continuous(labels = scales::label_comma()) +
+  labs(
+    title = "Physical and Digital Checkouts Over Time",
+    x = "Year",
+    y = "Total Checkouts",
+    color = "Usage Class"
+  ) +
+  theme_minimal()
+```
+
+### Physical and Digital Checkouts by Year {width=50%}
+
+We also use a grouped bar chart because bars make it easier to compare the exact size of the two categories side by side within each year, which the line chart makes harder to read.
+
+```{r}
+#| fig-alt: "Grouped bar chart comparing physical and digital checkouts in each year."
+ggplot(usage_summary,
+       aes(x = factor(checkoutyear), y = total_checkouts, fill = usageclass)) +
+  geom_col(position = "dodge") +
+  scale_y_continuous(labels = scales::label_comma()) +
+  labs(
+    title = "Physical and Digital Checkouts by Year",
+    x = "Year",
+    y = "Total Checkouts",
+    fill = "Usage Class"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+We used `position = "dodge"` to place physical and digital checkout bars side by side for easier comparison. We used `angle = 45` to rotate the year labels and `hjust = 1` to adjust their horizontal alignment so they are easier to read.
+
+**Sources:**
+- [ggplot2: Position Dodge](https://ggplot2.tidyverse.org/reference/position_dodge.html)
+- [ggplot2: Text and Label Geoms](https://ggplot2.tidyverse.org/reference/geom_text.html)
+
+
+## Row {height=35%}
+
+### Checkout Composition {width=55%}
+
+We calculate the share of each category within that year's total. Comparing proportions shows whether physical or digital checkouts make up a larger or smaller part of activity over time, even when the overall number of checkouts changes. We use `mutate()` inside each year group to divide each category by its year's total.
+
+```{r}
+usage_proportion <- usage_summary |>
+  group_by(checkoutyear) |>
+  mutate(
+    yearly_total = sum(total_checkouts, na.rm = TRUE),
+    proportion = total_checkouts / yearly_total
+  ) |>
+  ungroup()
+```
+
+A stacked area chart suits proportions that add up to one in every year according to our research.
+
+```{r}
+#| fig-alt: "Stacked area chart of the share of yearly checkouts that are physical versus digital."
+ggplot(usage_proportion,
+       aes(x = checkoutyear, y = proportion, fill = usageclass)) +
+  geom_area() +
+  labs(
+    title = "Share of Physical and Digital Checkouts",
+    x = "Year",
+    y = "Share of Yearly Checkouts",
+    fill = "Usage Class"
+  ) +
+  theme_minimal()
+```
+
+### Interpretation {width=45%}
+
+**Description:** We used `pivot_wider()` to separate physical and digital checkouts into individual columns. We used `slice_min()` and `slice_max()` to identify the first and last years, and calculated percentage changes and digital checkout shares using basic arithmetic. We used `filter()` to find years when digital checkouts exceeded physical checkouts, `nrow()` to check whether any such years existed, and `if()` with `paste0()` to create a message based on the result.
+
+**Sources:**
+- [tidyr: pivot_wider()](https://tidyr.tidyverse.org/reference/pivot_wider.html)
+- [dplyr: slice_min() and slice_max()](https://dplyr.tidyverse.org/reference/slice.html)
+- [dplyr: filter()](https://dplyr.tidyverse.org/reference/filter.html)
+- [R Documentation: if](https://stat.ethz.ch/R-manual/R-devel/library/base/html/Control.html)
+- [R Documentation: paste0()](https://stat.ethz.ch/R-manual/R-devel/library/base/html/paste.html)
+- [R Documentation: nrow()](https://stat.ethz.ch/R-manual/R-devel/library/base/html/nrow.html)
+
+
+```{r}
+usage_wide <- usage_summary |>
+  select(checkoutyear, usageclass, total_checkouts) |>
+  pivot_wider(
+    names_from = usageclass,
+    values_from = total_checkouts,
+    values_fill = 0
+  )
+
+usage_first <- slice_min(usage_wide, checkoutyear, n = 1)
+usage_last <- slice_max(usage_wide, checkoutyear, n = 1)
+
+physical_change <- round(
+  100 * (usage_last$Physical - usage_first$Physical) / usage_first$Physical, 1
+)
+digital_change <- round(
+  100 * (usage_last$Digital - usage_first$Digital) / usage_first$Digital, 1
+)
+digital_share_first <- round(
+  100 * usage_first$Digital / (usage_first$Physical + usage_first$Digital), 1
+)
+digital_share_last <- round(
+  100 * usage_last$Digital / (usage_last$Physical + usage_last$Digital), 1
+)
+
+digital_overtake <- usage_wide |>
+  filter(Digital > Physical) |>
+  slice_min(checkoutyear, n = 1)
+
+overtake_text <- if (nrow(digital_overtake) == 0) {
+  "Digital checkouts did not exceed physical checkouts in any year we examined."
+} else {
+  paste0("Digital checkouts first exceeded physical checkouts in ",
+         digital_overtake$checkoutyear, ".")
+}
+```
+
+
+From `r usage_first$checkoutyear` to `r usage_last$checkoutyear`, physical checkouts changed by `r physical_change`% while digital checkouts changed by `r digital_change`%. Digital's share of checkouts moved from `r digital_share_first`% to `r digital_share_last`%. `r overtake_text` The line chart shows direction, the bars show yearly size, and the area chart shows share, so together they show whether the two categories moved together. These data cannot tell us why the changes occurred.
+
+# Question 3
+
+## Row {height=35%}
+
+### How Does Checkout Activity Compare with Population? {width=50%}
+
+We compare total library checkouts with Seattle's population to see whether library activity changes alongside population growth. This line graph gives the population context for the years in our joined data.
+
+```{r}
+#| fig-alt: "Line graph of Seattle's estimated population by year."
+ggplot(yearly_summary, aes(x = checkoutyear, y = population)) +
+  geom_line(color = "darkgreen", linewidth = 1) +
+  geom_point(color = "forestgreen") +
+  scale_y_continuous(labels = scales::label_comma()) +
+  labs(
+    title = "Seattle Population Over Time",
+    x = "Year",
+    y = "Estimated Population"
+  ) +
+  theme_minimal()
+```
+
+### Checkouts per Capita {width=50%}
+
+We divide total checkouts by population so that checkout activity is compared relative to city size. A raw total could rise simply because more people live in Seattle. This measure is not the percentage of residents who use the library, because one person can check out many items.
+
+```{r}
+#| fig-alt: "Line graph of library checkouts per Seattle resident by year."
+ggplot(yearly_summary, aes(x = checkoutyear, y = checkout_per_capita)) +
+  geom_line(color = "purple", linewidth = 1) +
+  geom_point(color = "darkorchid") +
+  labs(
+    title = "Checkouts Relative to Population",
+    x = "Year",
+    y = "Checkouts per Resident (Ratio)"
+  ) +
+  theme_minimal()
+```
+
+## Row {height=35%}
+
+### Population and Checkout Relationship
+
+Each point represents one year. We use a scatterplot with a fitted linear trend line to see whether years with larger populations generally have higher checkout totals. The line describes a pattern, not a causal effect.
+
+We used `geom_smooth()` to add a linear trend line to our scatterplot to help identify the relationship between Seattle's population and library checkouts. We used `method = "lm"` for linear regression and `se = TRUE` to display the confidence interval around the trend line.
+
+**Source:** [ggplot2: geom_smooth() documentation](https://ggplot2.tidyverse.org/reference/geom_smooth.html)
+
+The official ggplot2 documentation explains how `geom_smooth()` adds trend lines to graphs and how its arguments control the smoothing method and confidence interval.
+
+```{r}
+#| fig-alt: "Scatterplot of Seattle population against total checkouts, one point per year, with a linear trend line."
+ggplot(yearly_summary, aes(x = population, y = total_checkouts)) +
+  geom_point(color = "steelblue", size = 2) +
+  geom_smooth(method = "lm", se = TRUE, color = "darkred") +
+  scale_x_continuous(labels = scales::label_comma()) +
+  scale_y_continuous(labels = scales::label_comma()) +
+  labs(
+    title = "Seattle Population and Library Checkouts",
+    x = "Seattle Estimated Population",
+    y = "Total Library Checkouts"
+  ) +
+  theme_minimal()
+```
+
+## Row {height=30%}
+
+### Correlation {width=50%}
+
+**Intermediate tool: summary statistic.** The correlation coefficient is a number from -1 to 1 that summarizes the direction and strength of a straight-line relationship between two variables. Values near 1 mean both tend to rise together, values near -1 mean one rises as the other falls, and values near 0 mean little linear relationship. Without it we could only judge the scatterplot by eye. Correlation does not prove causation. We found correlation interesting and wanted to explore it further, even though it was not covered in class. Based on our research we found and used `cor()` to calculate the correlation between Seattle's population and total library checkouts. We used `case_when()` to classify the strength of the correlation as strong, moderate, or weak, and `ifelse()` to identify its direction as positive or negative. This additional analysis helped us explore the relationship numerically rather than relying only on the scatterplot.
+
+**Sources:**
+- [R Documentation: cor()](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/cor.html)
+- [dplyr: case_when()](https://dplyr.tidyverse.org/reference/case_when.html)
+
+These documentations explain how to calculate correlation coefficients and use conditional functions to automatically classify and interpret results.
+
+```{r}
+population_checkout_correlation <- cor(
+  yearly_summary$population,
+  yearly_summary$total_checkouts,
+  use = "complete.obs"
+)
+
+population_checkout_correlation
+```
+
+We then use `case_when()` to turn the number into a plain-language label. This conditional transformation lets our written interpretation update automatically instead of being typed by hand; the alternative would be a chain of `if` statements which is lengthy.
+
+We chose the cutoffs of 0.7 and 0.4 for this project to help describe the strength of the relationship. These are our selected thresholds, not universal statistical rules.
+
+```{r}
+cor_strength <- case_when(
+  abs(population_checkout_correlation) >= 0.7 ~ "strong",
+  abs(population_checkout_correlation) >= 0.4 ~ "moderate",
+  TRUE ~ "weak"
+)
+cor_direction <- ifelse(population_checkout_correlation >= 0,
+  "positive",
+  "negative")
+
+```
+
+### Interpretation {width=50%}
+
+We compute population growth and the change in per-capita checkouts across the years shown.
+
+```{r}
+pop_first <- slice_min(yearly_summary, checkoutyear, n = 1)
+pop_last <- slice_max(yearly_summary, checkoutyear, n = 1)
+
+pop_growth_pct <- round(
+  100 * (pop_last$population - pop_first$population) / pop_first$population, 1
+)
+per_capita_first <- round(pop_first$checkout_per_capita, 2)
+per_capita_last <- round(pop_last$checkout_per_capita, 2)
+```
+
+Seattle's estimated population changed by `r pop_growth_pct`% from `r pop_first$checkoutyear` to `r pop_last$checkoutyear`, while checkouts per resident moved from `r per_capita_first` to `r per_capita_last`. The correlation between population and total checkouts is `r round(population_checkout_correlation, 2)`, a `r cor_strength` `r cor_direction` relationship. Because we only have one point per year and both series trend over time, even a strong correlation may reflect two unrelated trends and should not be read as population causing checkout changes.
+
+# Conclusion
+
+## Row {height=55%}
+
+### Summary of Takeaways
+
+**Takeaway 1: overall checkouts.** Total recorded checkouts changed by `r pct_change_total`% between `r first_year$checkoutyear` and `r last_year$checkoutyear`, peaking in `r peak_year$checkoutyear` and reaching its lowest point in `r low_year$checkoutyear`. This answers our first question by showing that checkout activity has not been constant, and that some years stand out as unusually high or low.
+
+**Takeaway 2: physical versus digital.** Physical checkouts changed by `r physical_change`% and digital checkouts by `r digital_change`%, so the two categories did not follow the same path. Digital's share of all checkouts moved from `r digital_share_first`% to `r digital_share_last`%. `r overtake_text` This answers our second question: looking at the categories separately tells us more than the combined total does.
+
+**Takeaway 3: population.** Seattle's estimated population changed by `r pop_growth_pct`%, and checkouts per resident went from `r per_capita_first` to `r per_capita_last`. The correlation between population and checkouts is `r round(population_checkout_correlation, 2)` (`r cor_strength`, `r cor_direction`). This answers our third question descriptively, but it does not establish that population growth causes changes in library use.
+
+## Row {height=45%}
+
+### Bias, Limitations, and Future Work {width=50%}
+
+Our exploration probably **underestimates** overall library use, because people visit libraries to study, use computers, attend programs, or get help without checking out anything. It may **overestimate** the activity of frequent borrowers, because one person can account for many checkouts. Digital counts also depend on how licensing and lending platforms record checkouts, which may not match how physical checkouts are counted. We treat the population estimates as reasonably unbiased but imprecise, and yearly aggregation prevents us from seeing differences between neighborhoods or demographic groups.
+
+In future work, we would like to examine checkouts by library branch, material type, or other categories, and compare them with neighborhood-level demographics. Information about library services, hours, closures, and programs could help us understand what drives changes in usage and how library services meet different community needs.
+
+# Data Context
+
+## Row {height=50%}
+
+### Seattle Public Library Data {width=50%}
+
+Dataset: [Checkouts by Title - Seattle Open Data](https://data.seattle.gov/Community-and-Culture/Checkouts-by-Title/tmmm-ytt6)
+
+**Creator/organization:** Seattle Public Library, published through the City of Seattle Open Data Portal. The dataset is public, as shown by the link above.
+
+The dataset records checkout activity for Seattle Public Library materials, so what was measured is each recorded checkout of a physical or digital item, along with the year, usage class, and title information. We use the API to aggregate checkout counts by year and usage class, so the analyzed observations are annual totals rather than individual transactions. The aggregation produces **`r nrow(library_df)` grouped observations**, where each is one usage class in one checkout year, and they represent about **`r format(sum(library_df$total_checkouts, na.rm = TRUE), big.mark = ",")` recorded checkouts**. The checkout years range from **`r min(library_df$checkoutyear, na.rm = TRUE)` to `r max(library_df$checkoutyear, na.rm = TRUE)`**, and all records are for the Seattle library system. A benefit of this sample is that it directly counts borrowing for the whole system, so it is not a survey subset. A shortcoming is that it cannot show library visits or other services used without a checkout, and it does not identify unique borrowers, so it tells us about borrowing activity rather than about the full population of library users. The most recent year may be incomplete, so we exclude 2026 from our comparisons.
+
+### Washington State Population Data {width=50%}
+
+Dataset: [Washington State population estimates](https://data.wa.gov/api/views/2hia-rqet/rows.csv?accessType=DOWNLOAD)
+
+**Creator/organization:** Washington State Office of Financial Management (OFM). The dataset is public on the state's open data portal, as shown by the link above.
+
+The population dataset contains annual estimates for Washington jurisdictions, including Seattle. What is recorded is an estimated resident population for each jurisdiction and year, produced by OFM as estimates rather than a direct count of every person. We select the Seattle city-level records and reshape them into one observation per year, leaving **`r nrow(seattle_population_clean)` annual records** that each represent one estimated Seattle population. The years range from **`r min(seattle_population_clean$year, na.rm = TRUE)` to `r max(seattle_population_clean$year, na.rm = TRUE)`**, and the geography is the city of Seattle. A benefit of this sample is that it covers the whole city for every year, which makes it a consistent denominator. A shortcoming is that it describes how many people live in Seattle, not who uses the library, and library users may also live outside the city, so it gives only context for library participation.
+
+# Group Information
+
+## Row {height=25%}
+
+### Project Topic
+
+Our project looks at the relationship between Seattle's population growth and Seattle Public Library usage over time. We want to understand whether library checkouts have changed as the city's population has changed and whether physical and digital resources have followed different patterns.
+
+## Row {height=40%}
+
+### Bezawit Tezera {width=50%}
+
+**Affiliation:** University of Washington, Informatics  
+**UW Email:** bezawit@uw.edu
+
+I am interested in understanding how public services like libraries are used by communities and how data can help us understand changes in those communities. I am an Informatics student at the University of Washington with an interest in data science and biomedical and health informatics, and I want to use data to understand real-world problems and support better decision-making.
+
+### Joseph Thomas Untalan {width=50%}
+
+**Affiliation:** University of Washington, Informatics  
+**UW Email:** josepu@uw.edu
+
+I am interested in figuring out why books become very popular in the Seattle library system and how they change a community's perspective on a book based on different data over the years. I am an Informatics student at the University of Washington with an interest in data analytics and software engineering, and I want to find new ways to make software more accessible and unique to users.
+
+# Coding Notes
+
+### `cor()`, `geom_smooth()`, and `case_when()`
+
+`cor()` calculates a number that describes the strength and direction of the relationship between Seattle's population and library checkouts. We used it because looking at a scatterplot alone does not give us an exact numerical measurement. We learned how to use it through the R documentation and statistical examples.
+
+`geom_smooth(method = "lm")` adds a linear trend line and confidence interval to our scatterplot. We used it to make the overall relationship easier to see, which `geom_point()` alone could not show. We learned about its arguments through the ggplot2 documentation.
+
+`case_when()` classifies the correlation as strong, moderate, or weak based on the cutoffs we selected. It allowed us to create these labels without writing several separate conditional statements. We learned how to use it through the dplyr documentation and examples.
+
+### `replace_na()`, `ifelse()`, and `if()`
+
+`replace_na()` replaces missing values with a specified value. We included it in our population data preparation so missing population estimates could be handled without automatically removing their rows. We learned about it through the tidyr documentation. 
+
+`ifelse()` checks a condition and returns one value when the condition is true and another when it is false. We used it to label the correlation as positive or negative based on its value. We learned about it through the R documentation and examples.
+
+We also used an `if()` and `else` statement to create a written interpretation of whether digital checkouts had overtaken physical checkouts. This allowed the interpretation to update based on the data rather than being manually written.
+
+### `str_remove()`, `slice_min()`, and `slice_max()`
+
+`str_remove()` removes the `POP_` prefix from the population dataset's year column so we can convert it into a numeric year and join it with the checkout data. We learned about it through the stringr documentation.
+
+`slice_min()` and `slice_max()` select rows with the smallest or largest values in a column. We used them to identify the earliest, latest, highest, and lowest years for our comparisons. We learned about them through the dplyr documentation.
+
+### `scales::label_comma()` and Inline R Code
+
+`scales::label_comma()` adds commas to large numbers on our graph axes, making checkout counts and population estimates easier to read. We learned about it through the scales documentation.
+
+Inline R code allows us to insert calculated values directly into our written paragraphs. We used it so that percentages, years, and correlation results update automatically when the data changes. We learned about it through the Quarto documentation.
+
+### Quarto Dashboards
+
+We used Quarto dashboard headings and row and column layout syntax, including `height` and `width` attributes, to organize our report into pages and cards. These features allowed us to control the layout and size of each section. We learned about them through the Quarto dashboard documentation and examples.
+
